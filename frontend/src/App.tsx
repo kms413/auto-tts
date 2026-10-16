@@ -19,8 +19,10 @@ export default function App() {
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [merging, setMerging] = useState(false)
   const [clearing, setClearing] = useState(false)
+  const [deleting, setDeleting] = useState(false)
   const [mergeResult, setMergeResult] = useState<JobMerge | null>(null)
   const loaded = useRef(false)
+  const selectAllRef = useRef<HTMLInputElement>(null)
   const t = useT()
 
   const refreshJobs = useCallback(async () => {
@@ -93,6 +95,39 @@ export default function App() {
       return next
     })
   }, [])
+
+  // Only completed jobs carry a checkbox, so "select all" targets exactly those.
+  const completedIds = useMemo(
+    () => jobs.filter((job) => job.status === 'completed').map((job) => job.id),
+    [jobs],
+  )
+  const allSelected = completedIds.length > 0 && completedIds.every((id) => selected.has(id))
+  const someSelected = !allSelected && completedIds.some((id) => selected.has(id))
+
+  useEffect(() => {
+    if (selectAllRef.current) selectAllRef.current.indeterminate = someSelected
+  }, [someSelected])
+
+  const handleSelectAll = useCallback(() => {
+    setSelected(allSelected ? new Set() : new Set(completedIds))
+  }, [allSelected, completedIds])
+
+  const handleDeleteSelected = useCallback(async () => {
+    const ids = jobs.filter((job) => selected.has(job.id)).map((job) => job.id)
+    if (ids.length === 0) return
+    if (!window.confirm(t('app.deleteSelectedConfirm', { count: ids.length }))) return
+    setDeleting(true)
+    try {
+      await Promise.all(ids.map((id) => deleteJob(id)))
+      setSelected(new Set())
+      setError(null)
+      await refreshJobs()
+    } catch (err) {
+      setError((err as Error).message)
+    } finally {
+      setDeleting(false)
+    }
+  }, [jobs, selected, refreshJobs, t])
 
   // Merge oldest first so the combined audio follows the submission order.
   const handleMerge = useCallback(async () => {
@@ -197,14 +232,34 @@ export default function App() {
 
           {jobs.length > 0 && (
             <div className="queue__tools">
-              <span className="readout">{t('app.selected', { count: selected.size })}</span>
+              <div className="queue__selection">
+                <label className="queue__select-all">
+                  <input
+                    ref={selectAllRef}
+                    type="checkbox"
+                    className="take__check"
+                    checked={allSelected}
+                    disabled={completedIds.length === 0}
+                    onChange={handleSelectAll}
+                  />
+                  {t('app.selectAll')}
+                </label>
+                <span className="readout">{t('app.selected', { count: selected.size })}</span>
+              </div>
               <div className="queue__actions">
                 <button className="ghost" disabled={merging || selected.size === 0} onClick={handleMerge}>
                   {merging ? t('app.mergeBusy') : t('app.mergeButton')}
                 </button>
                 <button
                   className="ghost ghost--danger"
-                  disabled={clearing}
+                  disabled={deleting || selected.size === 0}
+                  onClick={handleDeleteSelected}
+                >
+                  {t('app.deleteSelected')}
+                </button>
+                <button
+                  className="ghost ghost--danger"
+                  disabled={clearing || deleting}
                   onClick={handleClearAll}
                 >
                   {t('app.clearAll')}
