@@ -11,6 +11,9 @@ on:
 
 permissions:
   contents: read
+  # The runner drops workflow-command annotations created without this, and
+  # desktop/build.mjs relies on them to report failing commands and output.
+  checks: write
 
 jobs:
   build:

@@ -24,33 +24,68 @@ const DIST_DIR = join(HERE, 'dist')
 const WORK_DIR = join(HERE, 'build')
 
 const IS_WINDOWS = process.platform === 'win32'
+const IN_ACTIONS = process.env.GITHUB_ACTIONS === 'true'
 const VENV_PYTHON = IS_WINDOWS
   ? join(VENV_DIR, 'Scripts', 'python.exe')
   : join(VENV_DIR, 'bin', 'python')
 
+// How much of the failing output to surface in the CI annotation.
+const MAX_TAIL = 4000
+
+class BuildError extends Error {}
+
 function fail(message) {
   process.stderr.write(`auto-tts: ${message}\n`)
-  process.exit(1)
+  // process.exit() drops buffered pipe writes on Windows, so the failure
+  // annotation printed just before the throw would never reach the runner.
+  throw new BuildError(message)
 }
 
-function run(command, args) {
-  process.stdout.write(`==> ${command} ${args.join(' ')}\n`)
+/** Publish a check annotation so CI failures are readable without the raw log. */
+function annotate(title, details) {
+  const message = `${title}\n${details}`
+    .replace(/%/g, '%25')
+    .replace(/\r/g, '%0D')
+    .replace(/\n/g, '%0A')
+  process.stdout.write(`::error::${message}\n`)
+}
+
+function run(command, args, { shell = false } = {}) {
+  const label = `${command} ${args.join(' ')}`
+  process.stdout.write(`==> ${label}\n`)
   const result = spawnSync(command, args, {
-    stdio: 'inherit',
     cwd: ROOT,
-    shell: IS_WINDOWS,
+    shell,
+    // CI output is captured so the failure tail can travel as an annotation;
+    // locally it streams straight to the terminal.
+    ...(IN_ACTIONS
+      ? { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }
+      : { stdio: 'inherit' }),
   })
+  const output = `${result.stdout || ''}${result.stderr || ''}`
+  if (IN_ACTIONS) {
+    process.stdout.write(result.stdout || '')
+    process.stderr.write(result.stderr || '')
+  }
+  if (result.error) {
+    if (IN_ACTIONS) annotate(`${label} could not start`, result.error.message)
+    fail(`command failed: ${label} (${result.error.message})`)
+  }
   if (result.status !== 0) {
-    fail(`command failed: ${command} ${args.join(' ')}`)
+    if (IN_ACTIONS) {
+      annotate(`${label} exited with status ${result.status}`, output.slice(-MAX_TAIL))
+    }
+    fail(`command failed: ${label}`)
   }
 }
 
 /** Find a Python 3 interpreter, newest naming first. */
 function findPython() {
   for (const candidate of ['python3', 'python']) {
+    // No shell: cmd.exe splits the -c payload on its spaces, so through a
+    // shell every probe fails and Windows never finds an interpreter.
     const probe = spawnSync(candidate, ['-c', 'import sys; print(sys.version_info[0])'], {
       encoding: 'utf8',
-      shell: IS_WINDOWS,
     })
     if (probe.status === 0 && probe.stdout.trim() === '3') return candidate
   }
@@ -60,7 +95,8 @@ function findPython() {
 function main() {
   if (!existsSync(join(ROOT, 'frontend', 'dist', 'index.html'))) {
     // The desktop bundle embeds the built frontend, so it must exist first.
-    run('npm', ['--prefix', 'frontend', 'run', 'build'])
+    // npm is a .cmd shim on Windows, which node only runs through a shell.
+    run('npm', ['--prefix', 'frontend', 'run', 'build'], { shell: IS_WINDOWS })
   }
 
   if (!existsSync(VENV_PYTHON)) {
@@ -84,4 +120,11 @@ function main() {
   process.stdout.write(`\nBuilt ${join(DIST_DIR, 'auto-tts')}\n`)
 }
 
-main()
+try {
+  main()
+} catch (error) {
+  if (IN_ACTIONS && !(error instanceof BuildError)) {
+    annotate('desktop build crashed', error?.stack || String(error))
+  }
+  process.exitCode = 1
+}
