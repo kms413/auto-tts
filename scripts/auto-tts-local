@@ -1,16 +1,39 @@
 #!/usr/bin/env bash
-# Launcher pinned to THIS checkout. Symlink or copy it to ~/.local/bin/auto-tts so
-# PATH never resolves to a published npm build or a stale bunx/npx cache again.
+# Launcher pinned to this checkout, so PATH never resolves to a published npm
+# build or a stale bunx/npx cache again.
+#
+#   ./scripts/auto-tts-local --version
+#   install -m755 scripts/auto-tts-local ~/.local/bin/auto-tts
+#
+# It works both in place and after being copied or symlinked elsewhere: the
+# checkout is located via AUTO_TTS_ROOT, then by walking up from the real script
+# path, then by the known checkout location.
 set -euo pipefail
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+resolve_root() {
+  if [ -n "${AUTO_TTS_ROOT:-}" ]; then printf '%s\n' "$AUTO_TTS_ROOT"; return; fi
+  local self dir
+  self="$(readlink -f "${BASH_SOURCE[0]}")"
+  dir="$(cd "$(dirname "$self")" && pwd)"
+  local candidate
+  for candidate in "$dir/.." "$dir" /f/Projects/auto-tts; do
+    if [ -f "$candidate/bin/auto-tts.mjs" ]; then (cd "$candidate" && pwd); return; fi
+  done
+  return 1
+}
+
+ROOT="$(resolve_root)" || {
+  echo "auto-tts: cannot locate the checkout; set AUTO_TTS_ROOT" >&2
+  exit 1
+}
 DIST="$ROOT/frontend/dist"
 if [ ! -f "$DIST/index.html" ]; then
   echo "auto-tts: $DIST/index.html missing - run: (cd \"$ROOT\" && ./start.sh --rebuild)" >&2
   exit 1
 fi
-ASSET="$(grep -o 'assets/index-[A-Za-z0-9_-]*\.js' "$DIST/index.html" | head -1)"
-STAMP="$(date -r "$DIST/index.html" '+%F %T')"
 if [ "${AUTO_TTS_QUIET:-0}" != "1" ]; then
-  printf 'auto-tts build: %s | frontend %s | built %s\n' "$ROOT" "${ASSET:-<none>}" "$STAMP" >&2
+  ASSET="$(grep -o 'assets/index-[A-Za-z0-9_-]*\.js' "$DIST/index.html" | head -1)"
+  printf 'auto-tts build: %s | frontend %s | built %s\n' \
+    "$ROOT" "${ASSET:-<none>}" "$(date -r "$DIST/index.html" '+%F %T')" >&2
 fi
 exec node "$ROOT/bin/auto-tts.mjs" "$@"
