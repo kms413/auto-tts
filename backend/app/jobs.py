@@ -17,6 +17,12 @@ from . import config, tts
 # six bytes. The same constant is used when merging subtitles onto the audio.
 _BYTES_PER_MS = 6
 
+# A valid, silent MPEG-2 Layer III frame for 24 kHz mono at 48 kbps. Every
+# 144-byte frame is exactly 24 ms, so gaps can be inserted into a CBR timeline
+# without re-encoding or requiring ffmpeg.
+_SILENT_MP3_FRAME = bytes.fromhex("fff364c4") + bytes(140)
+_FRAME_MS = 24
+
 # Timestamps inside an SRT cue line: "HH:MM:SS,mmm".
 _SRT_TIMESTAMP = re.compile(r"(\d{2}):(\d{2}):(\d{2}),(\d{3})")
 
@@ -103,6 +109,11 @@ class Job:
             "created_at": self.created_at,
             "finished_at": self.finished_at,
             "size_bytes": self.size_bytes,
+            "duration_ms": (
+                round(self.size_bytes / _BYTES_PER_MS)
+                if self.status == "completed"
+                else 0
+            ),
             "chars": len(self.text),
             "audio_url": f"/api/audio/{self.filename}" if self.status == "completed" else None,
             "srt_url": (
@@ -235,6 +246,91 @@ class JobManager:
             "srt_url": f"/api/subtitles/{srt_name}" if has_subtitles else None,
         }
 
+    async def export_timeline(self, placements: list[dict[str, int | str]]) -> dict[str, Any]:
+        """Render clips at their absolute timeline positions.
+
+        Each placement is ``{"id": job_id, "start_ms": absolute_start_ms}``. The
+        audio before each clip is filled with silent MP3 frames. SRT cues from
+        every source clip are shifted onto the same absolute timeline, so the
+        exported audio and subtitles stay in sync. Timeline positions are
+        snapped to 24 ms MP3-frame boundaries.
+        """
+        if not placements:
+            raise ValueError("Add at least one clip to the timeline")
+
+        async with self._lock:
+            jobs = {job_id: self._jobs.get(job_id) for job_id in (str(p["id"]) for p in placements)}
+
+        ordered: list[tuple[Job, int]] = []
+        seen: set[str] = set()
+        for placement in sorted(placements, key=lambda item: int(item["start_ms"])):
+            job_id = str(placement["id"])
+            if job_id in seen:
+                raise ValueError("The same clip cannot appear twice on the timeline")
+            seen.add(job_id)
+            job = jobs.get(job_id)
+            if job is None:
+                raise ValueError(f"Timeline clip {job_id} was not found")
+            if job.status != "completed" or not (config.AUDIO_DIR / job.filename).is_file():
+                raise ValueError(f"Timeline clip {job_id} is not ready yet")
+            ordered.append((job, max(0, int(placement["start_ms"]))))
+
+        export_id = f"timeline-{uuid.uuid4().hex[:12]}"
+        audio_name = f"{export_id}.mp3"
+        srt_name = f"{export_id}.srt"
+        audio_path = config.AUDIO_DIR / audio_name
+        srt_path = config.AUDIO_DIR / srt_name
+
+        cues: list[tuple[int, int, str]] = []
+        total_bytes = 0
+        with audio_path.open("wb") as handle:
+            for job, requested_start_ms in ordered:
+                current_ms = total_bytes // _BYTES_PER_MS
+                gap_ms = max(0, requested_start_ms - current_ms)
+                frame_count = round(gap_ms / _FRAME_MS)
+                silence = _SILENT_MP3_FRAME * frame_count
+                handle.write(silence)
+                total_bytes += len(silence)
+
+                actual_start_ms = total_bytes // _BYTES_PER_MS
+                data = (config.AUDIO_DIR / job.filename).read_bytes()
+                source = config.AUDIO_DIR / job.srt_filename
+                source_cues = (
+                    _parse_srt(source.read_text(encoding="utf-8"))
+                    if source.is_file()
+                    else []
+                )
+                if source_cues:
+                    cues.extend(
+                        (start + actual_start_ms, end + actual_start_ms, text)
+                        for start, end, text in source_cues
+                    )
+                else:
+                    clip_duration_ms = round(len(data) / _BYTES_PER_MS)
+                    cues.append(
+                        (
+                            actual_start_ms,
+                            actual_start_ms + clip_duration_ms,
+                            job.text,
+                        )
+                    )
+
+                handle.write(data)
+                total_bytes += len(data)
+
+        has_subtitles = bool(cues)
+        if has_subtitles:
+            srt_path.write_text(_render_srt(cues), encoding="utf-8")
+
+        return {
+            "id": export_id,
+            "count": len(ordered),
+            "size_bytes": total_bytes,
+            "duration": round(total_bytes / (_BYTES_PER_MS * 1000), 1),
+            "audio_url": f"/api/audio/{audio_name}",
+            "srt_url": f"/api/subtitles/{srt_name}" if has_subtitles else None,
+        }
+
     def _remove_files(self, job: Job) -> None:
         (config.AUDIO_DIR / job.filename).unlink(missing_ok=True)
         (config.AUDIO_DIR / job.srt_filename).unlink(missing_ok=True)
@@ -288,9 +384,10 @@ class JobManager:
         tmp_path.replace(path)
 
     def _purge_merged_files(self) -> None:
-        """Drop merged artifacts from a previous run; they are cheap to rebuild."""
-        for path in config.AUDIO_DIR.glob("merged-*"):
-            path.unlink(missing_ok=True)
+        """Drop derived exports from a previous run; they are cheap to rebuild."""
+        for pattern in ("merged-*", "timeline-*"):
+            for path in config.AUDIO_DIR.glob(pattern):
+                path.unlink(missing_ok=True)
 
     # -------------------------------------------------------------------- workers
 

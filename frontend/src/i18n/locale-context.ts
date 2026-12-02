@@ -1,12 +1,14 @@
-/** Locale context, split from the provider so component files stay HMR-friendly. */
+/** Locale + translate context, split from the provider so component files stay HMR-friendly. */
 
 import { createContext, useContext } from 'react'
 
 import type { Locale } from './locale'
+import type { Translate } from './t'
 
 export interface LocaleContextValue {
   locale: Locale
   setLocale: (locale: Locale) => void
+  t: Translate
 }
 
 export const LocaleContext = createContext<LocaleContextValue | null>(null)

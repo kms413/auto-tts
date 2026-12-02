@@ -1,4 +1,4 @@
-import type { Job, JobMerge, SynthesisPayload, Tone, Voice } from './types'
+import type { Job, JobMerge, SynthesisPayload, TimelinePlacement, Tone, Voice } from './types'
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, init)
@@ -38,4 +38,10 @@ export const mergeJobs = (ids: string[]) =>
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ ids }),
+  })
+export const exportTimeline = (clips: TimelinePlacement[]) =>
+  request<JobMerge>('/api/timeline/export', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ clips }),
   })

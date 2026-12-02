@@ -43,6 +43,7 @@ function usage() {
 Usage
   auto-tts web [options]           serve the web UI (default command)
   auto-tts say <text> [options]    synthesise text to an mp3, no server needed
+                                   (--batch: one mp3 per blank-line block)
   auto-tts voices [options]        list the available voices
   auto-tts tones                   list the speaking-tone presets
   auto-tts --help                  show this message
@@ -56,7 +57,8 @@ Options for "web"
   --json                           print one JSON line with the URL once ready
 
 The web command is also available as "serve" and "start". say, voices and
-tones support --json for machine-readable output; run "auto-tts say --help",
+tones support --json for machine-readable output, and "say --batch" writes one
+mp3 (plus optional srt) per blank-line block; run "auto-tts say --help",
 "auto-tts voices --help" or "auto-tts tones --help" for their options.
 `)
 }

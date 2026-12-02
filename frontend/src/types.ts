@@ -28,6 +28,7 @@ export interface Job {
   created_at: number
   finished_at: number | null
   size_bytes: number
+  duration_ms: number
   chars: number
   audio_url: string | null
   srt_url: string | null
@@ -51,3 +52,10 @@ export interface JobMerge {
   audio_url: string
   srt_url: string | null
 }
+
+export interface TimelinePlacement {
+  id: string
+  start_ms: number
+}
+/** Normalised 0–1 intensity used by the generative sound sculpture. */
+export type Energy = number

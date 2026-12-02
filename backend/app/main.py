@@ -9,10 +9,11 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import GZipMiddleware
 
 from . import config, tts
 from .jobs import JobManager
-from .schemas import JobView, MergeRequest, SynthesisRequest
+from .schemas import JobView, MergeRequest, SynthesisRequest, TimelineExportRequest
 
 manager = JobManager(config.MAX_CONCURRENCY)
 
@@ -26,6 +27,7 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="auto-tts", version="0.1.0", lifespan=lifespan)
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=config.CORS_ORIGINS,
@@ -99,6 +101,17 @@ async def merge_jobs(payload: MergeRequest) -> dict:
     """Concatenate the selected jobs into one mp3 and one merged srt."""
     try:
         return await manager.merge(payload.ids)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/timeline/export")
+async def export_timeline(payload: TimelineExportRequest) -> dict:
+    """Render completed jobs at absolute timeline positions with silence gaps."""
+    try:
+        return await manager.export_timeline(
+            [{"id": clip.id, "start_ms": clip.start_ms} for clip in payload.clips]
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

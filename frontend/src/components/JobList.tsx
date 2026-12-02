@@ -1,14 +1,18 @@
-import { useIntl } from 'react-intl'
+import { useVirtualizer } from '@tanstack/react-virtual'
+import { AudioLines, Check, Download, Trash2 } from 'lucide-react'
+import { memo, useMemo } from 'react'
 
 import type { MessageId } from '../i18n/messages/zh-CN'
-import { Msg, useT } from '../i18n/t'
+import { useT } from '../i18n/t'
+import { useLocale } from '../i18n/locale-context'
 import { toneLabelText } from '../i18n/tones'
 import type { Job, JobStatus } from '../types'
-import Waveform from './Waveform'
+import AudioPlayer from './AudioPlayer'
 
 interface Props {
   jobs: Job[]
   selected: Set<string>
+  scrollRef: { current: HTMLDivElement | null }
   onToggle: (id: string) => void
   onDelete: (id: string) => void
 }
@@ -24,19 +28,32 @@ function signed(value: number, unit: string) {
   return `${value > 0 ? '+' : ''}${value}${unit}`
 }
 
-export default function JobList({ jobs, selected, onToggle, onDelete }: Props) {
-  const intl = useIntl()
+function JobList({ jobs, selected, scrollRef, onToggle, onDelete }: Props) {
   const t = useT()
+  const { locale } = useLocale()
+  const timeFormatter = useMemo(
+    () => new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit' }),
+    [locale],
+  )
+
+  const virtualizer = useVirtualizer({
+    count: jobs.length,
+    getScrollElement: () => scrollRef.current,
+    getItemKey: (index) => jobs[index].id,
+    estimateSize: (index) => (jobs[index].status === 'completed' ? 238 : 178),
+    overscan: 5,
+  })
 
   if (jobs.length === 0) {
     return (
-      <div className="empty">
-        <p className="empty__title">
-          <Msg id="job.empty.title" />
-        </p>
-        <p className="empty__hint">
-          <Msg id="job.empty.hint" />
-        </p>
+      <div className="queue-empty">
+        <div className="queue-empty__disc" aria-hidden="true">
+          <AudioLines size={24} />
+          <span />
+        </div>
+        <p className="queue-empty__overline">00 / {t('app.queue.takesUnit')}</p>
+        <h3>{t('job.empty.title')}</h3>
+        <p>{t('job.empty.hint')}</p>
       </div>
     )
   }
@@ -49,88 +66,138 @@ export default function JobList({ jobs, selected, onToggle, onDelete }: Props) {
   }
 
   return (
-    <ol className="takes">
-      {jobs.map((job, index) => {
+    <div
+      className="take-list take-list--virtual"
+      role="list"
+      style={{ height: `${virtualizer.getTotalSize()}px` }}
+    >
+      {virtualizer.getVirtualItems().map((virtualItem) => {
+        const job = jobs[virtualItem.index]
+        const index = virtualItem.index
         const duration = job.finished_at ? (job.finished_at - job.created_at).toFixed(1) : null
         const live = job.status === 'pending' || job.status === 'processing'
+        const percent = Math.round(Math.max(0, Math.min(1, job.progress)) * 100)
 
         return (
-          <li key={job.id} className={`take take--${job.status}`}>
-            <div className="take__head">
-              {job.status === 'completed' && (
-                <input
-                  type="checkbox"
-                  className="take__check"
-                  checked={selected.has(job.id)}
-                  aria-label={t('job.select')}
-                  onChange={() => onToggle(job.id)}
-                />
-              )}
-              <span className="take__index">{String(index + 1).padStart(2, '0')}</span>
-              <span className={`take__status take__status--${job.status}`}>{t(STATUS_ID[job.status])}</span>
-              <span className="take__voice" title={job.voice}>
-                {job.voice}
-              </span>
-              <button className="take__remove" onClick={() => onDelete(job.id)}>
-                {t('job.remove')}
-              </button>
-            </div>
+          <div
+            key={virtualItem.key}
+            className="take-row"
+            role="listitem"
+            aria-posinset={index + 1}
+            aria-setsize={jobs.length}
+            data-index={virtualItem.index}
+            ref={virtualizer.measureElement}
+            style={{ transform: `translateY(${virtualItem.start}px)` }}
+          >
+            <article className={`take take--${job.status}`}>
+              <div className="take__top">
+                {job.status === 'completed' ? (
+                  <label className="take__check">
+                    <input
+                      type="checkbox"
+                      checked={selected.has(job.id)}
+                      aria-label={t('job.select')}
+                      onChange={() => onToggle(job.id)}
+                    />
+                    <span className="take__check-mark" aria-hidden="true">
+                      <Check size={9} strokeWidth={3} />
+                    </span>
+                  </label>
+                ) : (
+                  <span className="take__check take__check--empty" aria-hidden="true" />
+                )}
 
-            <p className="take__text">{job.text}</p>
+                <span className="take__number">{String(index + 1).padStart(2, '0')}</span>
+                <span className={`take__status take__status--${job.status}`}>
+                  <i aria-hidden="true" />
+                  {t(STATUS_ID[job.status])}
+                </span>
+                {live && <span className="take__percent">{percent}%</span>}
+                <span className="take__voice" title={job.voice}>
+                  {job.voice}
+                </span>
+                <button
+                  className="take__delete"
+                  title={t('job.remove')}
+                  aria-label={t('job.remove')}
+                  onClick={() => onDelete(job.id)}
+                >
+                  <Trash2 size={13} />
+                </button>
+              </div>
 
-            <dl className="take__spec">
-              <div>
-                <dt>{t('job.spec.tone')}</dt>
-                <dd>{toneLabelText(t, job.tone)}</dd>
-              </div>
-              <div>
-                <dt>{t('job.spec.rate')}</dt>
-                <dd>{signed(job.rate, '%')}</dd>
-              </div>
-              <div>
-                <dt>{t('job.spec.pitch')}</dt>
-                <dd>{signed(job.pitch, 'Hz')}</dd>
-              </div>
-              <div>
-                <dt>{t('job.spec.chars')}</dt>
-                <dd>{job.chars}</dd>
-              </div>
-              <div>
-                <dt>{t('job.spec.size')}</dt>
-                <dd>{formatSize(job.size_bytes)}</dd>
-              </div>
-              <div>
-                <dt>{t('job.spec.submitted')}</dt>
-                <dd>{intl.formatTime(new Date(job.created_at * 1000))}</dd>
-              </div>
-              {duration && (
-                <div>
-                  <dt>{t('job.spec.duration')}</dt>
-                  <dd>{t('job.duration', { value: duration })}</dd>
-                </div>
-              )}
-            </dl>
+              <p className="take__text">{job.text}</p>
 
-            {live && <Waveform variant="strip" barCount={44} progress={job.progress} active seed={index + 11} />}
-
-            {job.status === 'failed' && job.error && <p className="take__error">{job.error}</p>}
-
-            {job.status === 'completed' && job.audio_url && (
-              <div className="take__play">
-                <audio controls preload="metadata" src={job.audio_url} />
-                <a className="take__download" href={job.audio_url} download={`${job.id}.mp3`}>
-                  {t('job.download')}
-                </a>
-                {job.srt_url && (
-                  <a className="take__download" href={job.srt_url} download={`${job.id}.srt`}>
-                    {t('job.downloadSrt')}
-                  </a>
+              <div className="take__meta">
+                <span>
+                  <i>{t('job.spec.tone')}</i>
+                  {toneLabelText(t, job.tone)}
+                </span>
+                <span>
+                  <i>{t('job.spec.rate')}</i>
+                  {signed(job.rate, '%')}
+                </span>
+                <span>
+                  <i>{t('job.spec.pitch')}</i>
+                  {signed(job.pitch, 'Hz')}
+                </span>
+                <span>
+                  <i>{t('job.spec.chars')}</i>
+                  {job.chars}
+                </span>
+                <span>
+                  <i>{t('job.spec.size')}</i>
+                  {formatSize(job.size_bytes)}
+                </span>
+                <span>
+                  <i>{t('job.spec.submitted')}</i>
+                  {timeFormatter.format(new Date(job.created_at * 1000))}
+                </span>
+                {duration && (
+                  <span>
+                    <i>{t('job.spec.duration')}</i>
+                    {t('job.duration', { value: duration })}
+                  </span>
                 )}
               </div>
-            )}
-          </li>
+
+              {live && (
+                <div className="take__progress">
+                  <div className="take__progress-head">
+                    <span>{t(STATUS_ID[job.status])}</span>
+                    <strong>{percent}%</strong>
+                  </div>
+                  <div className="take__progress-track">
+                    <span style={{ width: `${percent}%` }} />
+                  </div>
+                </div>
+              )}
+
+              {job.status === 'failed' && job.error && <p className="take__error">{job.error}</p>}
+
+              {job.status === 'completed' && job.audio_url && (
+                <div className="take__listen">
+                  <AudioPlayer src={job.audio_url} variant="dark" preload="none" />
+                  <div className="file-actions">
+                    <a className="file-link" href={job.audio_url} download={`${job.id}.mp3`}>
+                      <Download size={10} />
+                      {t('job.download')}
+                    </a>
+                    {job.srt_url && (
+                      <a className="file-link" href={job.srt_url} download={`${job.id}.srt`}>
+                        <Download size={10} />
+                        {t('job.downloadSrt')}
+                      </a>
+                    )}
+                  </div>
+                </div>
+              )}
+            </article>
+          </div>
         )
       })}
-    </ol>
+    </div>
   )
 }
+
+export default memo(JobList)

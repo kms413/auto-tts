@@ -1,6 +1,6 @@
 {
   "name": "auto-tts",
-  "version": "0.4.0",
+  "version": "0.5.1",
   "description": "Unlimited text to speech with selectable voices and speaking tones, powered by edge-tts.",
   "license": "AGPL-3.0-or-later",
   "author": "kms413",
@@ -18,7 +18,7 @@
     "README.md"
   ],
   "engines": {
-    "node": ">=18"
+    "node": ">=20.19.0"
   },
   "scripts": {
     "build": "npm --prefix frontend run build",

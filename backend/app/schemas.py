@@ -25,6 +25,18 @@ class MergeRequest(BaseModel):
 
     ids: list[str] = Field(default_factory=list, description="Job ids to merge.")
 
+class TimelinePlacement(BaseModel):
+    """One completed job placed at an absolute position on the timeline."""
+
+    id: str = Field(..., description="Completed job id.")
+    start_ms: int = Field(default=0, ge=0, le=86_400_000, description="Start time in milliseconds.")
+
+
+class TimelineExportRequest(BaseModel):
+    """Ordered clips and their absolute start times on the timeline."""
+
+    clips: list[TimelinePlacement] = Field(default_factory=list, description="Timeline clips.")
+
 
 class JobView(BaseModel):
     """Serialised view of a synthesis job."""
@@ -42,6 +54,7 @@ class JobView(BaseModel):
     created_at: float
     finished_at: float | None = None
     size_bytes: int
+    duration_ms: int = 0
     chars: int
     audio_url: str | None = None
     srt_url: str | None = None

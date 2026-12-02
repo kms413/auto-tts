@@ -12,7 +12,7 @@
 
 | 依赖 | 版本 | 说明 |
 | --- | --- | --- |
-| Node.js | 18 或更高 | 运行 `auto-tts` 命令 |
+| Node.js | 20.19 或更高 | 运行 `auto-tts` 命令 |
 | Python | 3.9 或更高 | 后端运行时 |
 
 然后全局安装：
@@ -64,11 +64,15 @@ auto-tts say "你好" -o hello.mp3 --srt             # 同时生成同名字幕
 echo "很长的文章" | auto-tts say - -o article.mp3  # 文本从 stdin 读入
 auto-tts say --file article.txt -v zh-CN-YunxiNeural -t newscast -o article.mp3
 auto-tts say "stream" -o - > out.mp3               # 音频写到 stdout
+auto-tts say --batch -f scenes.txt -o out/ --srt   # 空行分段，每段生成独立 mp3+SRT
+cat scenes.txt | auto-tts say - --batch -o out/ --srt --json
 auto-tts voices --locale zh-CN --gender female
 auto-tts tones                                     # 查看语气预设
 ```
 
 文本可以来自参数、`-`（stdin）或 `--file`；`-o` 省略时在当前目录生成 `auto-tts-<时间戳>.mp3`；音色默认 `zh-CN-XiaoxiaoNeural`（与网页版一致），`-t/--tone` 可用 `auto-tts tones` 查看，`--rate/--volume/--pitch` 会覆盖语气预设。完整参数见 `auto-tts say --help`。
+
+`--batch` 把输入按空行分段（与网页版批量模式一致），每段生成一个独立的 mp3：`-o` 此时是输出目录（省略时新建 `auto-tts-<时间戳>/`），`--srt` 会为每段生成同名字幕，文件按 `001.mp3`、`002.mp3` 顺序编号（段数多时自动扩位）。单段失败不会中断其余分段，全部成功时退出码为 0，否则为 1。
 
 ### 给脚本和 Agent 用的 --json
 
@@ -81,9 +85,15 @@ auto-tts voices --locale zh --json
 auto-tts say "内容" -o out.mp3 --srt --json
 # {"ok": true, "path": "/abs/out.mp3", "srt_path": "/abs/out.srt", "size_bytes": 27936, ...}
 
+auto-tts say --batch -f scenes.txt -o out/ --srt --json
+# {"ok": true, "dir": "out", "count": 2, "succeeded": 2, "failed": 0,
+#  "results": [{"index": 1, "path": "out/001.mp3", "srt_path": "out/001.srt", "ok": true, ...}, ...]}
+
 auto-tts web --no-open --json
 # 服务就绪后输出一行：{"url": "http://127.0.0.1:8000", "host": "127.0.0.1", "port": 8000}
 ```
+
+批量模式下若部分分段失败，`ok` 为 false，`results` 中逐项给出 `error`，其余分段照常生成，退出码为 1。
 
 ## 功能
 
@@ -91,9 +101,14 @@ auto-tts web --no-open --json
 - **语气**：自然、温柔、愉悦、兴奋、严肃、悲伤、新闻播报、低语，另有自定义
 - **长文本**：自动分块合成，长度不限
 - **批量队列**：用空行分隔多段文本，每段成为一个独立任务
+- **智能分字幕**：按标点、段落和字幕长度自动断句，长句会优先在逗号或空格处拆分
+- **DOCX 拖拽导入**：把 Word `.docx` 文章直接拖入输入框，自动提取段落文本并进入字幕模式
+- **字幕时间线**：像剪辑软件一样拖动字幕片段、精确输入开始时间并调整段前间隔，导出带静音间隔的 MP3 和同步 SRT
+- **性能模式**：可一键关闭占用最高的 Three.js 特效，关闭后 3D 资源不会加载、页面切换为紧凑布局
+- **高频交互优化**：字幕分段在 Web Worker 中执行，音色选择与任务队列使用虚拟列表，时间线只渲染可视片段
 - **任务面板**：实时进度、失败原因、试听、下载 mp3
 - **字幕导出**：任务完成后可下载与音频逐句对齐的 SRT 字幕
-- **命令行**：`say` 直接合成 mp3，`voices`/`tones` 查询音色和语气，支持 `--json`，方便脚本和 Agent 调用
+- **命令行**：`say` 直接合成 mp3，`--batch` 按空行分段批量生成 mp3 和 SRT，`voices`/`tones` 查询音色和语气，支持 `--json`，方便脚本和 Agent 调用
 
 ### 关于语气
 
@@ -135,6 +150,7 @@ cd auto-tts
 | GET | `/api/voices` | 全部可用音色 |
 | GET | `/api/tones` | 语气预设及其对应的语速/音调/音量 |
 | POST | `/api/jobs` | 创建任务，`text` 单条或 `texts` 批量 |
+| POST | `/api/timeline/export` | 按绝对开始时间合成时间线 MP3 与 SRT |
 | GET | `/api/jobs` | 任务列表 |
 | GET | `/api/jobs/{id}` | 单个任务 |
 | DELETE | `/api/jobs/{id}` | 删除任务 |
@@ -144,7 +160,8 @@ cd auto-tts
 ## 技术栈
 
 - 后端：FastAPI + edge-tts，任务队列为进程内异步队列
-- 前端：React + TypeScript + Vite
+- 前端：React 19 + React Compiler + TypeScript + Vite 7 + Less
+- 交互：CSS-only motion、Web Worker 字幕分段、虚拟列表、时间线可视区渲染
 
 ## 许可
 

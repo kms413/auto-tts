@@ -1,27 +1,16 @@
-/** Typed wrappers around react-intl so message ids are checked at compile time. */
+/** Minimal typed translator. Keeps the i18n runtime tiny and dependency-free. */
 
-import { useCallback, type ComponentProps } from 'react'
-import { FormattedMessage, useIntl } from 'react-intl'
+import { useLocale } from './locale-context'
 
 import type { MessageId } from './messages/zh-CN'
 
-/** Values accepted by <FormattedMessage>, including rich-text tag renderers. */
-export type MsgValues = ComponentProps<typeof FormattedMessage>['values']
+/** Values substituted into `{named}` placeholders. */
+export type MessageValues = Record<string, string | number>
 
 /** Signature of the translator returned by `useT`. */
-export type Translate = (id: MessageId, values?: Record<string, string | number>) => string
+export type Translate = (id: MessageId, values?: MessageValues) => string
 
 /** Returns a translator usable for attributes such as placeholder and aria-label. */
 export function useT(): Translate {
-  const intl = useIntl()
-  return useCallback(
-    (id: MessageId, values?: Record<string, string | number>) =>
-      intl.formatMessage({ id }, values),
-    [intl],
-  )
-}
-
-/** Renders a message as a node, for messages that embed rich-text tags. */
-export function Msg({ id, values }: { id: MessageId; values?: MsgValues }) {
-  return <FormattedMessage id={id} values={values} />
+  return useLocale().t
 }

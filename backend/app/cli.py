@@ -3,7 +3,8 @@
 These commands drive edge-tts directly and never start the HTTP server, so
 scripts and agent tools can synthesise audio without a service running. Results
 go to stdout, progress and diagnostics to stderr, and `--json` turns the result
-into a single machine-readable object.
+into a single machine-readable object. `say --batch` turns one input with
+blank-line separated segments into one mp3 (and optional srt) per segment.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -25,6 +27,10 @@ DEFAULT_VOICE = "zh-CN-XiaoxiaoNeural"
 
 # edge-tts streams 48 kbps CBR mono mp3: 6000 bytes per second.
 _BYTES_PER_SECOND = 6 * 1000
+
+# Batch segments are blank-line separated blocks, exactly like the web UI's
+# batch mode, so the same input produces the same segmentation in both places.
+_SEGMENT_BREAK = re.compile(r"\n\s*\n")
 
 # Set before parsing so usage errors can be emitted as JSON as well.
 _JSON_ERRORS = False
@@ -105,8 +111,9 @@ def _format_duration(seconds: float) -> str:
 class _Progress:
     """Render chunk progress on stderr; silent when stderr is not a TTY."""
 
-    def __init__(self, enabled: bool) -> None:
+    def __init__(self, enabled: bool, prefix: str = "") -> None:
         self._enabled = enabled
+        self._prefix = prefix
         self._last = -1
 
     async def __call__(self, value: float) -> None:
@@ -116,12 +123,12 @@ class _Progress:
         if percent == self._last:
             return
         self._last = percent
-        sys.stderr.write(f"\r  {percent:3d}%")
+        sys.stderr.write(f"\r  {self._prefix}{percent:3d}%")
         sys.stderr.flush()
 
     def done(self) -> None:
         if self._enabled:
-            sys.stderr.write("\r      \r")
+            sys.stderr.write("\r" + " " * (6 + len(self._prefix)) + "\r")
             sys.stderr.flush()
 
 
@@ -150,15 +157,28 @@ def _read_text(args: argparse.Namespace) -> str:
     return text
 
 
+def _unique_path(path: Path) -> Path:
+    """Return *path*, or a numbered sibling when it is already taken."""
+    if not path.exists():
+        return path
+    index = 2
+    while True:
+        candidate = path.with_name(f"{path.stem}-{index}{path.suffix}")
+        if not candidate.exists():
+            return candidate
+        index += 1
+
+
 def _default_out_path() -> Path:
     """A fresh `auto-tts-<timestamp>.mp3` path in the working directory."""
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    out_path = Path.cwd() / f"auto-tts-{stamp}.mp3"
-    index = 2
-    while out_path.exists():
-        out_path = Path.cwd() / f"auto-tts-{stamp}-{index}.mp3"
-        index += 1
-    return out_path
+    return _unique_path(Path.cwd() / f"auto-tts-{stamp}.mp3")
+
+
+def _default_batch_dir() -> Path:
+    """A fresh `auto-tts-<timestamp>` directory in the working directory."""
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    return _unique_path(Path.cwd() / f"auto-tts-{stamp}")
 
 
 def _resolve_srt(args: argparse.Namespace, out_path: Path | None) -> Path | None:
@@ -172,13 +192,126 @@ def _resolve_srt(args: argparse.Namespace, out_path: Path | None) -> Path | None
     return out_path.with_suffix(".srt")
 
 
-def _cmd_say(args: argparse.Namespace) -> int:
-    text = _read_text(args)
-
+def _resolve_prosody(args: argparse.Namespace) -> tuple[int, int, int]:
+    """Apply the tone preset, letting explicit rate/volume/pitch overrides win."""
     preset = next(tone for tone in tts.TONE_PRESETS if tone["key"] == args.tone)
     rate = preset["rate"] if args.rate is None else args.rate
     volume = preset["volume"] if args.volume is None else args.volume
     pitch = preset["pitch"] if args.pitch is None else args.pitch
+    return rate, volume, pitch
+
+
+def _batch_dir(args: argparse.Namespace) -> Path:
+    """Resolve the batch output directory, rejecting values that look like files."""
+    if not args.out:
+        return _default_batch_dir()
+    out_dir = Path(args.out)
+    if out_dir.is_file():
+        raise CLIError(f"--batch needs an output directory, but {args.out} is a file")
+    if out_dir.suffix.lower() in (".mp3", ".srt"):
+        raise CLIError(f"--batch needs an output directory, but {args.out} looks like a file")
+    return out_dir
+
+
+def _cmd_say_batch(args: argparse.Namespace, text: str) -> int:
+    """Synthesise every blank-line separated segment into its own mp3 (+srt)."""
+    if args.out == "-":
+        raise CLIError("--batch writes one file per segment; -o must be an output directory")
+    if args.srt:
+        raise CLIError("give --srt without a path in --batch mode; every segment gets its own .srt")
+
+    segments = [part.strip() for part in _SEGMENT_BREAK.split(text) if part.strip()]
+    if not segments:
+        raise CLIError("the text is empty")
+
+    out_dir = _batch_dir(args)
+    created_dir = not out_dir.exists()
+    rate, volume, pitch = _resolve_prosody(args)
+    total = len(segments)
+    width = max(3, len(str(total)))
+    want_srt = args.srt is not None
+    progress_enabled = not args.quiet and sys.stderr.isatty()
+
+    async def run_all() -> list[dict[str, Any]]:
+        results: list[dict[str, Any]] = []
+        for index, segment in enumerate(segments, start=1):
+            audio_path = out_dir / f"{index:0{width}d}.mp3"
+            srt_path = audio_path.with_suffix(".srt") if want_srt else None
+            item: dict[str, Any] = {
+                "index": index,
+                "chars": len(segment),
+                "path": str(audio_path),
+                "ok": True,
+            }
+            progress = _Progress(enabled=progress_enabled, prefix=f"[{index}/{total}] ")
+            try:
+                size = await tts.synthesize(
+                    segment,
+                    args.voice,
+                    tts.format_rate(rate),
+                    tts.format_volume(volume),
+                    tts.format_pitch(pitch),
+                    audio_path,
+                    srt_path=srt_path,
+                    on_progress=progress,
+                )
+            except Exception as exc:  # noqa: BLE001 - one bad segment must not stop the batch
+                item["ok"] = False
+                item["error"] = str(exc) or exc.__class__.__name__
+            else:
+                item["size_bytes"] = size
+                item["duration_seconds"] = round(size / _BYTES_PER_SECOND, 1)
+                item["srt_path"] = (
+                    str(srt_path) if srt_path is not None and srt_path.is_file() else None
+                )
+            progress.done()
+            results.append(item)
+        return results
+
+    results = asyncio.run(run_all())
+    failed = sum(1 for item in results if not item["ok"])
+    if created_dir:
+        # A run that produced no files should not leave an empty directory behind.
+        try:
+            out_dir.rmdir()
+        except OSError:
+            pass
+    payload: dict[str, Any] = {
+        "ok": failed == 0,
+        "dir": str(out_dir),
+        "count": total,
+        "succeeded": total - failed,
+        "failed": failed,
+        "voice": args.voice,
+        "tone": args.tone,
+        "rate": rate,
+        "volume": volume,
+        "pitch": pitch,
+        "results": results,
+    }
+
+    if args.json:
+        _emit_json(payload)
+    else:
+        for item in results:
+            if not item["ok"]:
+                sys.stderr.write(f"auto-tts: segment {item['index']} failed: {item['error']}\n")
+                continue
+            sys.stdout.write(
+                f"{_display_path(Path(item['path']))}  "
+                f"({_format_duration(item['duration_seconds'])}, {_human_size(item['size_bytes'])})\n"
+            )
+            if item["srt_path"]:
+                sys.stdout.write(f"{_display_path(Path(item['srt_path']))}\n")
+    return 1 if failed else 0
+
+
+def _cmd_say(args: argparse.Namespace) -> int:
+    text = _read_text(args)
+    if args.batch:
+        return _cmd_say_batch(args, text)
+
+    rate, volume, pitch = _resolve_prosody(args)
 
     to_stdout = args.out == "-"
     if to_stdout and args.json:
@@ -319,18 +452,31 @@ def _build_parser() -> _Parser:
             "  echo \"long article\" | auto-tts say - -o article.mp3\n"
             "  auto-tts say --file article.txt -v zh-CN-YunxiNeural -t newscast -o article.mp3\n"
             "  auto-tts say \"stream me\" -o - > out.mp3       # audio on stdout\n"
+            "\n"
+            "batch mode (--batch):\n"
+            "  The input is split on blank lines, exactly like the web UI's batch mode,\n"
+            "  and every segment becomes its own mp3. -o is then an output directory\n"
+            "  (default: auto-tts-<timestamp>/ in the working directory) and the files\n"
+            "  are numbered 001.mp3, 002.mp3, ...; wider numbers appear when needed.\n"
+            "  --srt without a path writes 001.srt next to each mp3. A failing segment\n"
+            "  does not stop the rest; the exit code is 1 when any segment failed.\n"
+            "  With --json, stdout holds one object with count/succeeded/failed and a\n"
+            "  results array carrying the path, srt_path and error of every segment.\n"
+            "  auto-tts say --batch --file scenes.txt -o out/ --srt\n"
+            "  cat scenes.txt | auto-tts say - --batch -o out/ --srt --json\n"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     say.add_argument("text", nargs="?", default=None, help="text to synthesise; '-' reads stdin")
     say.add_argument("-f", "--file", default=None, metavar="PATH", help="read the text from a UTF-8 file")
-    say.add_argument("-o", "--out", default=None, metavar="PATH", help="output mp3 path (default: auto-named in the working directory; '-' streams to stdout)")
+    say.add_argument("--batch", action="store_true", help="split the input on blank lines and write one mp3 per segment")
+    say.add_argument("-o", "--out", default=None, metavar="PATH", help="output mp3 path (default: auto-named in the working directory; '-' streams to stdout); with --batch an output directory")
     say.add_argument("-v", "--voice", default=DEFAULT_VOICE, metavar="NAME", help=f"edge-tts voice short name (default: {DEFAULT_VOICE})")
     say.add_argument("-t", "--tone", default=tts.DEFAULT_TONE, choices=[tone["key"] for tone in tts.TONE_PRESETS], help=f"tone preset (default: {tts.DEFAULT_TONE})")
     say.add_argument("--rate", type=_bounded_int(-100, 200), default=None, help="speaking rate delta in percent; overrides the tone")
     say.add_argument("--volume", type=_bounded_int(-100, 100), default=None, help="volume delta in percent; overrides the tone")
     say.add_argument("--pitch", type=_bounded_int(-100, 100), default=None, help="pitch delta in Hz; overrides the tone")
-    say.add_argument("--srt", nargs="?", const="", default=None, metavar="PATH", help="also write an SRT file; without a path it sits next to the audio")
+    say.add_argument("--srt", nargs="?", const="", default=None, metavar="PATH", help="also write an SRT file; without a path it sits next to the audio (one per segment with --batch)")
 
     voices = subparsers.add_parser(
         "voices",
