@@ -98,13 +98,28 @@ ensure_frontend_deps() {
   (cd "$FRONTEND_DIR" && "$runner" install)
 }
 
+# True when any frontend source is newer than the last build. Without this a
+# stale dist/ keeps being served after a UI change, which looks exactly like
+# "I updated the UI but the old one still starts".
+frontend_is_stale() {
+  local dist_index="$FRONTEND_DIR/dist/index.html"
+  [ -n "$(find "$FRONTEND_DIR/src" "$FRONTEND_DIR/index.html" \
+      "$FRONTEND_DIR/vite.config.ts" "$FRONTEND_DIR/package.json" \
+      -newer "$dist_index" -type f -print -quit 2>/dev/null)" ]
+}
+
 build_frontend() {
   local runner="$1"
-  if [ "$FORCE_BUILD" -ne 1 ] && [ -f "$FRONTEND_DIR/dist/index.html" ]; then
-    echo "==> Frontend already built (use --rebuild to rebuild)"
+  local dist_index="$FRONTEND_DIR/dist/index.html"
+  if [ "$FORCE_BUILD" -ne 1 ] && [ -f "$dist_index" ] && ! frontend_is_stale; then
+    echo "==> Frontend build is up to date"
     return
   fi
-  echo "==> Building the frontend"
+  if [ -f "$dist_index" ]; then
+    echo "==> Frontend source changed, rebuilding"
+  else
+    echo "==> Building the frontend"
+  fi
   (cd "$FRONTEND_DIR" && "$runner" run build)
 }
 
